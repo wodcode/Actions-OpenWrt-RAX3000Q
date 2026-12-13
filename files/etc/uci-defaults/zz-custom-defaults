@@ -1,0 +1,72 @@
+#!/bin/sh
+# 自定义出厂默认值（在 99-kwrt-style 之后执行，覆盖其默认值）
+# 首次启动执行一次；恢复出厂(jffs2reset)后重新执行 —— 因此这些设置恢复出厂也不会丢。
+# 要求：root 密码 str123...（三个点为字面字符）；WiFi WIFI / WIFI_5G 密码 12345670；LAN 192.168.6.1
+
+# ---------- LAN 地址 ----------
+uci -q set network.lan.ipaddr='192.168.6.1'
+uci -q set network.lan.netmask='255.255.255.0'
+uci -q commit network
+
+# ---------- root 默认密码 ----------
+# heredoc 用引号包围，确保 str123... 原样写入，不被 shell 解释
+passwd root >/dev/null 2>&1 <<'PWEOF'
+str123...
+str123...
+PWEOF
+# 兜底：busybox 版本差异时用管道再设一次
+if grep -q '^root::' /etc/shadow 2>/dev/null; then
+	(echo 'str123...'; echo 'str123...') | passwd root >/dev/null 2>&1 || true
+fi
+
+# ---------- 主机名 ----------
+uci -q set system.@system[0].hostname='RAX3000QY'
+uci -q commit system
+
+# ---------- 无线：SSID WIFI / WIFI_5G，WPA2 密码 12345670 ----------
+# 若首次启动还没生成 wireless 配置，先生成
+if [ ! -s /etc/config/wireless ]; then
+	/sbin/wifi config >/etc/config/wireless 2>/dev/null \
+		|| /sbin/wifi detect >/etc/config/wireless 2>/dev/null \
+		|| rm -f /etc/config/wireless
+fi
+if [ -s /etc/config/wireless ]; then
+	# 按 wifi-device 的实际顺序：radio0=2.4G -> WIFI，radio1=5G -> WIFI_5G
+	# 先全部启用
+	d=0
+	while uci -q get wireless.@wifi-device[$d] >/dev/null 2>&1; do
+		uci -q set wireless.@wifi-device[$d].disabled=0
+		d=$((d + 1))
+	done
+	# 逐个 wifi-iface 设置；第 1 个为 2.4G(WIFI)，第 2 个为 5G(WIFI_5G)
+	i=0
+	while uci -q get wireless.@wifi-iface[$i] >/dev/null 2>&1; do
+		uci -q set wireless.@wifi-iface[$i].disabled=0
+		uci -q set wireless.@wifi-iface[$i].encryption='psk2'
+		uci -q set wireless.@wifi-iface[$i].key='12345670'
+		if [ "$i" -eq 0 ]; then
+			uci -q set wireless.@wifi-iface[$i].ssid='WIFI'
+		else
+			uci -q set wireless.@wifi-iface[$i].ssid='WIFI_5G'
+		fi
+		i=$((i + 1))
+	done
+	uci -q commit wireless
+	/sbin/wifi reload >/dev/null 2>&1 || true
+fi
+
+# ---------- 开启 dnsmasq 查询日志（连接信息页“常用域名”需要）----------
+# logqueries=1 -> log-queries；logfacility -> 日志直接写入文件（连接信息页读取此文件）
+uci -q set dhcp.@dnsmasq[0].logqueries='1'
+uci -q set dhcp.@dnsmasq[0].logfacility='/tmp/dnsmasq-query.log'
+uci -q commit dhcp
+
+# ---------- LED 网络状态监控自启 ----------
+# GitHub 网页上传的文件默认无执行位，这里补上，确保脚本可运行（不依赖上传时的权限）
+chmod +x /usr/bin/led-netmon /etc/init.d/led-netmon 2>/dev/null || true
+/etc/init.d/led-netmon enable >/dev/null 2>&1 || true
+
+# ---------- 清 LuCI 缓存，保证新页面/菜单出现 ----------
+rm -rf /tmp/luci-modulecache /tmp/luci-indexcache* /tmp/luci-sessions 2>/dev/null
+
+exit 0
