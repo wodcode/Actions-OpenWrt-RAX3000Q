@@ -1,0 +1,12 @@
+#!/bin/sh /etc/rc.common
+# Network status LED monitor service
+START=97
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh /usr/bin/led-netmon
+	procd_set_param respawn
+	procd_close_instance
+}
