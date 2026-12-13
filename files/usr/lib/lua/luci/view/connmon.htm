@@ -1,0 +1,141 @@
+<%+header%>
+<style>
+.cm-cards { display:flex; gap:12px; flex-wrap:wrap; margin:12px 0; }
+.cm-card { flex:1 1 0; min-width:0; padding:12px 16px; border:1px solid #ddd; border-radius:6px; background:#f8f9fa; }
+.cm-card.cm-today { flex:2.4 1 0; }
+.cm-card .lbl { font-size:12px; color:#666; }
+.cm-card .val { font-size:22px; font-weight:bold; margin-top:4px; }
+.cm-down { color:#1a7f37; }
+.cm-up { color:#0969da; }
+.cm-table { width:100%; border-collapse:collapse; font-size:13px; }
+.cm-table th, .cm-table td { padding:5px 8px; border-bottom:1px solid #eee; text-align:left; }
+.cm-table th { background:#f0f2f5; font-weight:600; white-space:nowrap; }
+.cm-table tr:hover td { background:#fafbfc; }
+.cm-num { text-align:right; font-variant-numeric:tabular-nums; }
+.cm-muted { color:#888; font-size:12px; }
+.cm-name { font-weight:600; }
+.cm-ip { color:#888; font-size:11px; }
+.cm-on { color:#1a7f37; font-weight:600; }
+.cm-mac { font-family:monospace; font-size:12px; color:#555; }
+.cm-conn { color:#444; white-space:nowrap; }
+.cm-sep { color:#bbb; }
+</style>
+
+<div class="cbi-map">
+<fieldset class="cbi-section">
+	<legend><%:连接信息%></legend>
+	<div class="cm-cards">
+		<div class="cm-card"><div class="lbl"><%:总下行速度%></div><div class="val cm-down" id="cm_down">0 B/s</div></div>
+		<div class="cm-card"><div class="lbl"><%:总上行速度%></div><div class="val cm-up" id="cm_up">0 B/s</div></div>
+		<div class="cm-card"><div class="lbl"><%:连接客户端数%></div><div class="val" id="cm_count">0</div></div>
+		<div class="cm-card cm-today"><div class="lbl"><%:今日总流量%></div><div class="val" id="cm_today">0 B</div></div>
+	</div>
+</fieldset>
+
+<fieldset class="cbi-section">
+	<legend><%:设备列表%></legend>
+	<table class="cm-table" id="cm_clients">
+		<thead><tr><th><%:客户端%></th><th><%:MAC地址%></th><th><%:连接方式%></th><th class="cm-num"><%:在线时长%></th><th class="cm-num"><%:实时速度%></th><th class="cm-num"><%:累计流量%></th></tr></thead>
+		<tbody><tr><td colspan="6" class="cm-muted"><%:暂无数据%></td></tr></tbody>
+	</table>
+</fieldset>
+
+<fieldset class="cbi-section">
+	<legend><%:连接记录%></legend>
+	<table class="cm-table" id="cm_records">
+		<thead><tr><th><%:客户端%></th><th><%:MAC地址%></th><th><%:连接方式%></th><th><%:连接时间%></th><th><%:断开时间%></th><th class="cm-num"><%:累计流量%></th><th><%:常用域名%></th></tr></thead>
+		<tbody><tr><td colspan="7" class="cm-muted"><%:暂无记录%></td></tr></tbody>
+	</table>
+</fieldset>
+</div>
+
+<script>
+function cmTime(t){
+	if(!t) return '';
+	var d = new Date(t * 1000);
+	function p(x){ return x < 10 ? '0' + x : '' + x; }
+	return d.getFullYear() + '-' + p(d.getMonth()+1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+function cmDur(t){
+	t = Math.max(0, Math.floor(t || 0));
+	var h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+	return h > 0 ? h + 'h' + m + 'm' + s + 's' : (m > 0 ? m + 'm' + s + 's' : s + 's');
+}
+function cmBytes(b){
+	b = Number(b) || 0;
+	if(b < 1024) return b + ' B';
+	if(b < 1048576) return (b / 1024).toFixed(1) + ' kB';
+	if(b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+	return (b / 1073741824).toFixed(2) + ' GB';
+}
+function cmSpeed(b){
+	b = Number(b) || 0;
+	if(b < 1024) return b + ' B/s';
+	if(b < 1048576) return (b / 1024).toFixed(1) + ' kB/s';
+	return (b / 1048576).toFixed(2) + ' MB/s';
+}
+function cmPair(down, up, unit){
+	return '<span class="cm-down">↓ ' + (unit === '/s' ? cmSpeed(down) : cmBytes(down)) + '</span>'
+		+ '<span class="cm-sep"> | </span>'
+		+ '<span class="cm-up">↑ ' + (unit === '/s' ? cmSpeed(up) : cmBytes(up)) + '</span>';
+}
+function cmEsc(s){
+	return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){
+		return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c];
+	});
+}
+function cmClient(ip, cn){
+	if(cn) return '<span class="cm-name">' + cmEsc(cn) + '</span><br><span class="cm-ip">' + cmEsc(ip) + '</span>';
+	return cmEsc(ip);
+}
+
+XHR.poll(3, '<%=url('admin/status/connmon/api')%>', null, function(x, d){
+	if(!d || typeof d !== 'object') return;
+	document.getElementById('cm_down').textContent = cmSpeed(d.down);
+	document.getElementById('cm_up').textContent = cmSpeed(d.up);
+	document.getElementById('cm_count').textContent = d.client_count || 0;
+	document.getElementById('cm_today').textContent = '↓ ' + cmBytes(d.today_down) + ' / ↑ ' + cmBytes(d.today_up);
+
+	var tb = document.getElementById('cm_clients');
+	while(tb.rows.length > 1) tb.deleteRow(1);
+	if(d.clients && d.clients.length){
+		for(var i=0;i<d.clients.length;i++){
+			var v = d.clients[i], tr = tb.insertRow(-1);
+			tr.insertCell(0).innerHTML = cmClient(v.ip, v.cn);
+			tr.insertCell(1).innerHTML = '<span class="cm-mac">' + cmEsc(v.mac || '-') + '</span>';
+			tr.insertCell(2).innerHTML = '<span class="cm-conn">' + cmEsc(v.conn || '-') + '</span>';
+			var c3 = tr.insertCell(3); c3.className = 'cm-num'; c3.innerHTML = cmDur(v.dur);
+			var c4 = tr.insertCell(4); c4.className = 'cm-num'; c4.innerHTML = cmPair(v.sr, v.su, '/s');
+			var c5 = tr.insertCell(5); c5.className = 'cm-num'; c5.innerHTML = cmPair(v.sdown, v.sup);
+		}
+	} else {
+		var td0 = tb.insertRow(-1).insertCell(0);
+		td0.colSpan = 6; td0.className = 'cm-muted'; td0.textContent = '<%:暂无数据%>';
+	}
+
+	var tc = document.getElementById('cm_records');
+	while(tc.rows.length > 1) tc.deleteRow(1);
+	if(d.records && d.records.length){
+		for(var j=0;j<d.records.length;j++){
+			var r = d.records[j], tr2 = tc.insertRow(-1);
+			tr2.insertCell(0).innerHTML = cmClient(r.ip, r.cn);
+			tr2.insertCell(1).innerHTML = '<span class="cm-mac">' + cmEsc(r.mac || '-') + '</span>';
+			tr2.insertCell(2).innerHTML = '<span class="cm-conn">' + cmEsc(r.conn || '-') + '</span>';
+			tr2.insertCell(3).innerHTML = cmTime(r.start);
+			tr2.insertCell(4).innerHTML = r.online ? '<span class="cm-on"><%:连接中%></span>' : cmTime(r.ending);
+			var rc5 = tr2.insertCell(5); rc5.className = 'cm-num';
+			rc5.innerHTML = '<span class="cm-down">↓ ' + cmBytes(r.down) + '</span><span class="cm-sep"> / </span><span class="cm-up">↑ ' + cmBytes(r.up) + '</span>';
+			var cellIp = tr2.insertCell(6);
+			if(r.top_domain){
+				cellIp.innerHTML = '<span class="cm-name">' + cmEsc(r.top_domain) + '</span><br><span class="cm-ip">' + cmEsc(r.top_ip || '') + '</span>';
+			} else {
+				cellIp.innerHTML = r.top_ip ? cmEsc(r.top_ip) : '-';
+			}
+		}
+	} else {
+		var td1 = tc.insertRow(-1).insertCell(0);
+		td1.colSpan = 6; td1.className = 'cm-muted'; td1.textContent = '<%:暂无记录%>';
+	}
+});
+</script>
+<%+footer%>
