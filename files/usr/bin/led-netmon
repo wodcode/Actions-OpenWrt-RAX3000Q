@@ -1,0 +1,114 @@
+#!/bin/sh
+# Network status LED monitor for RAX3000QY / NWrt
+# GPIO17(global 482)=blue, GPIO19(global 484)=green, GPIO24(global 489)=red
+# Network OK -> green, network down -> red
+#
+# Design goals:
+#  - Gateway/WAN port may change: NEVER hardcode eth1 or any gateway IP.
+#  - "Network OK" is judged purely by reaching the public internet, so a
+#    gateway that blocks ICMP, PPPoE (no "via"), or a changed WAN port all work.
+#  - Survives reboot via /etc/init.d/led-netmon (procd, respawn).
+
+GPIO_BLUE=482
+GPIO_GREEN=484
+GPIO_RED=489
+# Multiple public probes (CN + global); any one reachable = internet OK.
+# 114.114.114.114 often blocks ICMP, which is fine since others are listed.
+PING_TARGETS="223.5.5.5 119.29.29.29 8.8.8.8 1.1.1.1 114.114.114.114"
+INTERVAL=10
+FAIL_THRESHOLD=2
+OK_THRESHOLD=1
+
+log() { logger -t led-netmon "$*"; }
+
+gpio_export() {
+	local g="$1"
+	[ -d "/sys/class/gpio/gpio$g" ] && return 0
+	echo "$g" > /sys/class/gpio/export 2>/dev/null
+	[ -d "/sys/class/gpio/gpio$g" ] && return 0
+	return 1
+}
+
+gpio_set() {
+	local g="$1" v="$2"
+	gpio_export "$g" || return 1
+	echo out > "/sys/class/gpio/gpio$g/direction" 2>/dev/null
+	echo "$v" > "/sys/class/gpio/gpio$g/value" 2>/dev/null
+}
+
+set_color() {
+	local c="$1"
+	case "$c" in
+		green)
+			gpio_set $GPIO_GREEN 1
+			gpio_set $GPIO_BLUE 0
+			gpio_set $GPIO_RED 0
+			;;
+		blue)
+			gpio_set $GPIO_GREEN 0
+			gpio_set $GPIO_BLUE 1
+			gpio_set $GPIO_RED 0
+			;;
+		red)
+			gpio_set $GPIO_GREEN 0
+			gpio_set $GPIO_BLUE 0
+			gpio_set $GPIO_RED 1
+			;;
+		off)
+			gpio_set $GPIO_GREEN 0
+			gpio_set $GPIO_BLUE 0
+			gpio_set $GPIO_RED 0
+			;;
+	esac
+	if [ "$c" != "$LAST_COLOR" ]; then
+		log "LED -> $c (dev=$LAST_DEV gw=$LAST_GW)"
+		LAST_COLOR="$c"
+	fi
+}
+
+# Informational only: capture current default-route dev/gw for logging.
+# Tolerates PPPoE routes with no "via" field.
+refresh_route_info() {
+	local line
+	line=$(ip -4 route 2>/dev/null | awk '/^default/{print; exit}')
+	LAST_GW=$(echo "$line" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+	LAST_DEV=$(echo "$line" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+	[ -z "$LAST_GW" ] && LAST_GW="(none)"
+	[ -z "$LAST_DEV" ] && LAST_DEV="(none)"
+}
+
+# Network is OK if the public internet is reachable (any target responds).
+# This is independent of gateway IP, WAN interface name, and ICMP on gateway.
+network_ok() {
+	local t
+	for t in $PING_TARGETS; do
+		ping -c 1 -W 2 "$t" >/dev/null 2>&1 && return 0
+	done
+	return 1
+}
+
+LAST_COLOR=""
+LAST_DEV="(none)"
+LAST_GW="(none)"
+fails=0
+oks=0
+gpio_export $GPIO_GREEN
+gpio_export $GPIO_BLUE
+gpio_export $GPIO_RED
+refresh_route_info
+set_color red
+
+while true; do
+	if network_ok; then
+		oks=$((oks+1))
+		fails=0
+		refresh_route_info
+		[ "$oks" -ge "$OK_THRESHOLD" ] && set_color green
+	else
+		fails=$((fails+1))
+		oks=0
+		refresh_route_info
+		[ "$fails" -ge "$FAIL_THRESHOLD" ] && set_color red
+	fi
+	sleep "$INTERVAL"
+done
